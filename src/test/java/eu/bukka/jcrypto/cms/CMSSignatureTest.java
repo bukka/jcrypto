@@ -9,7 +9,9 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.cms.CMSException;
+import org.bouncycastle.cms.CMSProcessableByteArray;
 import org.bouncycastle.cms.CMSSignedData;
+import org.bouncycastle.cms.CMSSignedDataGenerator;
 import org.bouncycastle.cms.SignerInformation;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.ContentSigner;
@@ -34,7 +36,9 @@ import java.util.Date;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -193,6 +197,20 @@ class CMSSignatureTest extends CommonTest {
         CMSException exception = assertThrows(CMSException.class,
                 () -> new CMSSignature(verifyOptions).verify());
         assertEquals("Verification failure", exception.getMessage());
+    }
+
+    @Test
+    void verifyWithoutSignersThrows() throws Exception {
+        // A signed-data without any signer info (e.g. certs-only) must not pass as verified content.
+        byte[] unsigned = new CMSSignedDataGenerator()
+                .generate(new CMSProcessableByteArray(CONTENT), true).getEncoded();
+
+        CMSSignatureOptions verifyOptions = verifyOptions();
+        when(verifyOptions.getInputData()).thenReturn(unsigned);
+        CMSException exception = assertThrows(CMSException.class,
+                () -> new CMSSignature(verifyOptions).verify());
+        assertEquals("No signers to verify", exception.getMessage());
+        verify(verifyOptions, never()).writeOutputData(any());
     }
 
     // --- test key/certificate generation -------------------------------------

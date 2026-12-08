@@ -7,6 +7,7 @@ import org.bouncycastle.asn1.DERSet;
 import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.cms.Attribute;
 import org.bouncycastle.asn1.cms.AttributeTable;
+import org.bouncycastle.asn1.cms.CMSAttributes;
 import org.bouncycastle.asn1.cms.ContentInfo;
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
@@ -14,7 +15,6 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cms.*;
 import org.bouncycastle.cms.jcajce.JceCMSContentEncryptorBuilder;
 import org.bouncycastle.cms.jcajce.JceCMSMacCalculatorBuilder;
-import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.DigestCalculator;
 import org.bouncycastle.operator.DigestCalculatorProvider;
 import org.bouncycastle.operator.MacCalculator;
@@ -22,7 +22,7 @@ import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.OutputAEADEncryptor;
 import org.bouncycastle.operator.OutputEncryptor;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
-import org.bouncycastle.util.Strings;
+import org.bouncycastle.util.Arrays;
 
 import java.io.*;
 import java.security.InvalidParameterException;
@@ -103,8 +103,10 @@ public class CMSEnvelope extends CMSData {
         CMSAuthenticatedDataGenerator generator = new CMSAuthenticatedDataGenerator();
         generator.addRecipientInfoGenerator(recipientInfoGenerator);
         if (hasAttributes(options.getAuthenticatedAttributes())) {
-            generator.setAuthenticatedAttributeGenerator(
-                    attributeTableGenerator(options.getAuthenticatedAttributes()));
+            // The default generator adds the mandatory content-type and message-digest attributes to
+            // the given ones; without the message-digest the MAC would not cover the content.
+            generator.setAuthenticatedAttributeGenerator(new DefaultAuthenticatedAttributeTableGenerator(
+                    attributeTable(options.getAuthenticatedAttributes())));
         }
         if (hasAttributes(options.getUnauthenticatedAttributes())) {
             generator.setUnauthenticatedAttributeGenerator(
@@ -153,24 +155,52 @@ public class CMSEnvelope extends CMSData {
         return attributes != null && !attributes.isEmpty();
     }
 
-    private CMSAttributeTableGenerator attributeTableGenerator(Map<String, String> attributes) {
+    private AttributeTable attributeTable(Map<String, String> attributes) {
         ASN1EncodableVector vector = new ASN1EncodableVector();
         for (Map.Entry<String, String> attribute : attributes.entrySet()) {
             vector.add(new Attribute(new ASN1ObjectIdentifier(attribute.getKey()),
                     new DERSet(new DERUTF8String(attribute.getValue()))));
         }
-        return new SimpleAttributeTableGenerator(new AttributeTable(vector));
+        return new AttributeTable(vector);
+    }
+
+    private CMSAttributeTableGenerator attributeTableGenerator(Map<String, String> attributes) {
+        return new SimpleAttributeTableGenerator(attributeTable(attributes));
     }
 
     private RecipientInformationStore getDataRecipients(byte[] inputData) throws CMSException {
-        switch (structure) {
-            case AUTH_ENVELOPED:
-                return new CMSAuthEnvelopedData(inputData).getRecipientInfos();
-            case AUTHENTICATED:
-                return new CMSAuthenticatedData(inputData, digestCalculatorProvider()).getRecipientInfos();
-            default:
-                return new CMSEnvelopedData(inputData).getRecipientInfos();
+        if (structure == CMSStructure.AUTH_ENVELOPED) {
+            return new CMSAuthEnvelopedData(inputData).getRecipientInfos();
         }
+        return new CMSEnvelopedData(inputData).getRecipientInfos();
+    }
+
+    /**
+     * Recover authenticated-data content and check its MAC. BouncyCastle only recalculates the MAC (and
+     * the content digest when authenticated attributes are present); comparing them with the values
+     * carried in the message is left to the caller.
+     */
+    private byte[] getAuthenticatedContent(byte[] inputData) throws CMSException {
+        CMSAuthenticatedData authenticatedData = new CMSAuthenticatedData(inputData, digestCalculatorProvider());
+        RecipientInformation recipient = recipientHandler.getRecipientInformation(
+                authenticatedData.getRecipientInfos());
+        byte[] content = recipientHandler.getContent(recipient, structure);
+        if (!Arrays.constantTimeAreEqual(authenticatedData.getMac(), recipient.getMac())) {
+            throw new CMSException("MAC verification failure");
+        }
+        AttributeTable authenticatedAttributes = authenticatedData.getAuthAttrs();
+        if (authenticatedAttributes != null) {
+            // The MAC then covers the attributes only; they bind the content through their
+            // message-digest attribute, so without it the content would not be authenticated.
+            if (authenticatedAttributes.get(CMSAttributes.messageDigest) == null) {
+                throw new CMSException("Authenticated attributes have no message-digest attribute");
+            }
+            if (!Arrays.constantTimeAreEqual(authenticatedData.getContentDigest(),
+                    recipient.getContentDigest())) {
+                throw new CMSException("Content digest verification failure");
+            }
+        }
+        return content;
     }
 
     private DigestCalculatorProvider digestCalculatorProvider() throws CMSException {
@@ -194,14 +224,10 @@ public class CMSEnvelope extends CMSData {
         if (getForm() == Form.PEM) {
             inputData = convertPemToBer(inputData);
         }
-        RecipientInformationStore recipients = getDataRecipients(inputData);
-        byte[] decryptedData = recipientHandler.getContent(recipients, structure);
-        if (getForm() == Form.PEM) {
-            try (JcaPEMWriter writer = new JcaPEMWriter(new FileWriter(options.getOutputFile()))) {
-                writer.write(Strings.fromByteArray(decryptedData));
-            }
-        } else {
-            options.writeOutputData(decryptedData);
-        }
+        byte[] decryptedData = structure == CMSStructure.AUTHENTICATED
+                ? getAuthenticatedContent(inputData)
+                : recipientHandler.getContent(getDataRecipients(inputData), structure);
+        // The form only describes the CMS structure; the recovered content is written as raw bytes.
+        options.writeOutputData(decryptedData);
     }
 }

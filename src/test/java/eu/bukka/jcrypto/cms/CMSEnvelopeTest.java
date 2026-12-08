@@ -2,19 +2,30 @@ package eu.bukka.jcrypto.cms;
 
 import eu.bukka.jcrypto.options.CMSEnvelopeOptions;
 import eu.bukka.jcrypto.test.CommonTest;
+import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERSet;
 import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.cms.Attribute;
+import org.bouncycastle.asn1.cms.AttributeTable;
+import org.bouncycastle.asn1.cms.CMSAttributes;
+import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.cms.CMSAuthEnvelopedData;
 import org.bouncycastle.cms.CMSAuthenticatedData;
+import org.bouncycastle.cms.CMSAuthenticatedDataGenerator;
 import org.bouncycastle.cms.CMSEnvelopedData;
 import org.bouncycastle.cms.CMSException;
+import org.bouncycastle.cms.CMSProcessableByteArray;
 import org.bouncycastle.cms.KEKRecipientId;
 import org.bouncycastle.cms.RecipientInformation;
+import org.bouncycastle.cms.SimpleAttributeTableGenerator;
+import org.bouncycastle.cms.jcajce.JceCMSMacCalculatorBuilder;
+import org.bouncycastle.cms.jcajce.JceKEKRecipientInfoGenerator;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
@@ -26,9 +37,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
+import javax.crypto.spec.SecretKeySpec;
 import java.io.File;
 import java.io.FileWriter;
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Map;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -39,8 +53,11 @@ import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -121,6 +138,25 @@ class CMSEnvelopeTest extends CommonTest {
         // AEAD cipher forced into a plain enveloped-data structure rather than authEnveloped-data.
         assertRoundTrip(kekOptions("aes-128-gcm", "enveloped-data"),
                 kekOptions("aes-128-gcm", "enveloped-data"));
+    }
+
+    @Test
+    void decryptInPemFormKeepsBinaryContent() throws Exception {
+        // PEM only describes the CMS structure; the recovered content must come back byte for byte.
+        byte[] content = new byte[256];
+        for (int i = 0; i < content.length; i++) {
+            content[i] = (byte) i;
+        }
+        File encryptedFile = new File(tempDir, "enveloped.pem");
+        CMSEnvelopeOptions encryptOptions = kekOptions("aes-128-cbc", null);
+        when(encryptOptions.getForm()).thenReturn("PEM");
+        when(encryptOptions.getOutputFile()).thenReturn(encryptedFile);
+        when(encryptOptions.getInputData()).thenReturn(content);
+        new CMSEnvelope(encryptOptions).encrypt();
+
+        CMSEnvelopeOptions decryptOptions = kekOptions("aes-128-cbc", null);
+        when(decryptOptions.getForm()).thenReturn("PEM");
+        assertArrayEquals(content, decrypt(decryptOptions, Files.readAllBytes(encryptedFile.toPath())));
     }
 
     // --- authEnveloped-data attributes ---------------------------------------
@@ -266,8 +302,74 @@ class CMSEnvelopeTest extends CommonTest {
                 attributeValue(authenticatedData.getAuthAttrs().get(new ASN1ObjectIdentifier(AUTH_ATTR_OID))));
         assertEquals("unauth-value",
                 attributeValue(authenticatedData.getUnauthAttrs().get(new ASN1ObjectIdentifier(UNAUTH_ATTR_OID))));
+        // The mandatory attributes are kept next to the custom ones.
+        assertNotNull(authenticatedData.getAuthAttrs().get(CMSAttributes.contentType));
+        assertNotNull(authenticatedData.getAuthAttrs().get(CMSAttributes.messageDigest));
 
         assertArrayEquals(CONTENT, decrypt(authenticated(kekOptions("aes-128-cbc", "authenticated-data")), encrypted));
+    }
+
+    /** Flips a bit in the last byte of the first occurrence of {@code target} in the encoded structure. */
+    private byte[] tamper(byte[] encoded, byte[] target) {
+        byte[] tampered = encoded.clone();
+        for (int offset = 0; offset <= tampered.length - target.length; offset++) {
+            if (Arrays.equals(tampered, offset, offset + target.length, target, 0, target.length)) {
+                tampered[offset + target.length - 1] ^= 0x01;
+                return tampered;
+            }
+        }
+        throw new IllegalArgumentException("Bytes to tamper with not found");
+    }
+
+    private void assertAuthenticatedDecryptThrows(byte[] encrypted, String message) throws Exception {
+        CMSEnvelopeOptions decryptOptions = authenticated(kekOptions("aes-128-cbc", "authenticated-data"));
+        when(decryptOptions.getInputData()).thenReturn(encrypted);
+        CMSException exception = assertThrows(CMSException.class,
+                () -> new CMSEnvelope(decryptOptions).decrypt());
+        assertEquals(message, exception.getMessage());
+        verify(decryptOptions, never()).writeOutputData(any());
+    }
+
+    @Test
+    void authenticatedWithTamperedContentThrows() throws Exception {
+        byte[] encrypted = encrypt(authenticated(kekOptions("aes-128-cbc", "authenticated-data")), CONTENT);
+        assertAuthenticatedDecryptThrows(tamper(encrypted, CONTENT), "MAC verification failure");
+    }
+
+    @Test
+    void authenticatedWithTamperedMacThrows() throws Exception {
+        byte[] encrypted = encrypt(authenticated(kekOptions("aes-128-cbc", "authenticated-data")), CONTENT);
+        byte[] mac = new CMSAuthenticatedData(encrypted).getMac();
+        assertAuthenticatedDecryptThrows(tamper(encrypted, mac), "MAC verification failure");
+    }
+
+    @Test
+    void authenticatedWithAttributesAndTamperedContentThrows() throws Exception {
+        // With authenticated attributes the MAC covers the attributes, so tampered content only
+        // shows up as a mismatch with their message-digest attribute.
+        CMSEnvelopeOptions encryptOptions = authenticated(kekOptions("aes-128-cbc", "authenticated-data"));
+        when(encryptOptions.getAuthenticatedAttributes()).thenReturn(Map.of(AUTH_ATTR_OID, "auth-value"));
+        byte[] encrypted = encrypt(encryptOptions, CONTENT);
+        assertAuthenticatedDecryptThrows(tamper(encrypted, CONTENT), "Content digest verification failure");
+    }
+
+    @Test
+    void authenticatedWithAttributesWithoutMessageDigestThrows() throws Exception {
+        // Attributes without a message-digest leave the content outside of the MAC.
+        ASN1EncodableVector attributes = new ASN1EncodableVector();
+        attributes.add(new Attribute(new ASN1ObjectIdentifier(AUTH_ATTR_OID),
+                new DERSet(new DERUTF8String("auth-value"))));
+        CMSAuthenticatedDataGenerator generator = new CMSAuthenticatedDataGenerator();
+        generator.addRecipientInfoGenerator(new JceKEKRecipientInfoGenerator(Hex.decode(SECRET_KEY_ID),
+                new SecretKeySpec(Hex.decode(SECRET_KEY), "AES")).setProvider("BC"));
+        generator.setAuthenticatedAttributeGenerator(
+                new SimpleAttributeTableGenerator(new AttributeTable(attributes)));
+        byte[] encrypted = generator.generate(new CMSProcessableByteArray(CONTENT),
+                new JceCMSMacCalculatorBuilder(PKCSObjectIdentifiers.id_hmacWithSHA256).setProvider("BC").build(),
+                new JcaDigestCalculatorProviderBuilder().setProvider("BC").build()
+                        .get(new AlgorithmIdentifier(NISTObjectIdentifiers.id_sha256))).getEncoded();
+
+        assertAuthenticatedDecryptThrows(encrypted, "Authenticated attributes have no message-digest attribute");
     }
 
     // --- error handling -------------------------------------------------------

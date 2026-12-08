@@ -9,6 +9,7 @@ import org.bouncycastle.cms.CMSSignedData;
 import org.bouncycastle.cms.CMSSignedDataGenerator;
 import org.bouncycastle.cms.CMSTypedData;
 import org.bouncycastle.cms.SignerInformation;
+import org.bouncycastle.cms.SignerInformationStore;
 import org.bouncycastle.cms.jcajce.JcaSignerInfoGeneratorBuilder;
 import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder;
 import org.bouncycastle.operator.ContentSigner;
@@ -59,7 +60,12 @@ public class CMSSignature extends CMSContent<CMSSignatureOptions> {
     public void verify() throws IOException, CMSException {
         CMSSignedData signedData = readSignedData();
         Store<X509CertificateHolder> certificates = signedData.getCertificates();
-        for (SignerInformation signer : signedData.getSignerInfos()) {
+        SignerInformationStore signers = signedData.getSignerInfos();
+        if (signers.size() == 0) {
+            // A signed-data without signers (e.g. certs-only) has nothing vouching for its content.
+            throw new CMSException("No signers to verify");
+        }
+        for (SignerInformation signer : signers) {
             if (!verifySigner(signer, certificates)) {
                 throw new CMSException("Verification failure");
             }

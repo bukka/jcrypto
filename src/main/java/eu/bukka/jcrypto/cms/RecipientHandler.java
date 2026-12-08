@@ -81,9 +81,16 @@ public class RecipientHandler extends RecipientData {
         return createRecipientForKeyTrans(structure);
     }
 
-    public byte[] getContent(RecipientInformationStore recipients, CMSStructure structure) throws CMSException {
-        RecipientId recipientId = createRecipientId();
-        RecipientInformation recipientInformation = recipients.get(recipientId);
+    public RecipientInformation getRecipientInformation(RecipientInformationStore recipients) throws CMSException {
+        return recipients.get(createRecipientId());
+    }
+
+    public byte[] getContent(RecipientInformation recipientInformation, CMSStructure structure)
+            throws CMSException {
         return recipientInformation.getContent(createRecipient(structure));
+    }
+
+    public byte[] getContent(RecipientInformationStore recipients, CMSStructure structure) throws CMSException {
+        return getContent(getRecipientInformation(recipients), structure);
     }
 }
