@@ -27,6 +27,8 @@ import org.bouncycastle.cms.RecipientInformation;
 import org.bouncycastle.cms.SimpleAttributeTableGenerator;
 import org.bouncycastle.cms.jcajce.JceCMSMacCalculatorBuilder;
 import org.bouncycastle.cms.jcajce.JceKEKRecipientInfoGenerator;
+import org.bouncycastle.crypto.agreement.DHStandardGroups;
+import org.bouncycastle.crypto.params.DHParameters;
 import org.bouncycastle.operator.jcajce.JcaDigestCalculatorProviderBuilder;
 import org.bouncycastle.util.encoders.Hex;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
@@ -38,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
+import javax.crypto.spec.DHParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.File;
 import java.io.FileWriter;
@@ -48,6 +51,7 @@ import java.util.Map;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Date;
@@ -247,6 +251,26 @@ class CMSEnvelopeTest extends CommonTest {
     void keyAgreeAuthEnvelopedAes128Gcm() throws Exception {
         Identity sender = newIdentity("EC");
         Identity recipient = newIdentity("EC");
+        assertRoundTrip(keyAgreeEncryptOptions("aes-128-gcm", sender, recipient),
+                keyAgreeDecryptOptions("aes-128-gcm", recipient));
+    }
+
+    @Test
+    void keyAgreeDhEnvelopedAes128Cbc() throws Exception {
+        Identity sender = newIdentity("DH");
+        Identity recipient = newIdentity("DH");
+        byte[] encrypted = encrypt(keyAgreeEncryptOptions("aes-128-cbc", sender, recipient), CONTENT);
+
+        RecipientInformation recipientInformation = new CMSEnvelopedData(encrypted)
+                .getRecipientInfos().getRecipients().iterator().next();
+        assertEquals(PKCSObjectIdentifiers.id_alg_ESDH.getId(), recipientInformation.getKeyEncryptionAlgOID());
+        assertArrayEquals(CONTENT, decrypt(keyAgreeDecryptOptions("aes-128-cbc", recipient), encrypted));
+    }
+
+    @Test
+    void keyAgreeDhAuthEnvelopedAes128Gcm() throws Exception {
+        Identity sender = newIdentity("DH");
+        Identity recipient = newIdentity("DH");
         assertRoundTrip(keyAgreeEncryptOptions("aes-128-gcm", sender, recipient),
                 keyAgreeDecryptOptions("aes-128-gcm", recipient));
     }
@@ -463,8 +487,10 @@ class CMSEnvelopeTest extends CommonTest {
 
     private Identity newIdentity(String keyType) throws Exception {
         KeyPair keyPair = generateKeyPair(keyType);
+        // A DH key cannot sign, so its certificate is issued with a separate EC key.
+        PrivateKey signingKey = keyType.equals("DH") ? generateKeyPair("EC").getPrivate() : keyPair.getPrivate();
         String signatureAlgorithm = keyType.equals("RSA") ? "SHA256withRSA" : "SHA256withECDSA";
-        X509Certificate certificate = selfSignedCertificate(keyPair, signatureAlgorithm);
+        X509Certificate certificate = certificate(keyPair.getPublic(), signingKey, signatureAlgorithm);
         return new Identity(writeCertificate(certificate), writePrivateKey(keyPair.getPrivate()));
     }
 
@@ -472,20 +498,25 @@ class CMSEnvelopeTest extends CommonTest {
         KeyPairGenerator generator = KeyPairGenerator.getInstance(keyType, "BC");
         if (keyType.equals("EC")) {
             generator.initialize(new ECGenParameterSpec("prime256v1"));
+        } else if (keyType.equals("DH")) {
+            // A standard group shared by both parties, as generating DH parameters is slow.
+            DHParameters group = DHStandardGroups.rfc7919_ffdhe2048;
+            generator.initialize(new DHParameterSpec(group.getP(), group.getG()));
         } else {
             generator.initialize(2048);
         }
         return generator.generateKeyPair();
     }
 
-    private X509Certificate selfSignedCertificate(KeyPair keyPair, String signatureAlgorithm) throws Exception {
+    private X509Certificate certificate(PublicKey publicKey, PrivateKey signingKey, String signatureAlgorithm)
+            throws Exception {
         X500Name name = new X500Name("CN=jcrypto-test");
         long now = System.currentTimeMillis();
         JcaX509v3CertificateBuilder builder = new JcaX509v3CertificateBuilder(
                 name, BigInteger.valueOf(now), new Date(now - 86400000L), new Date(now + 86400000L),
-                name, keyPair.getPublic());
+                name, publicKey);
         ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm)
-                .setProvider("BC").build(keyPair.getPrivate());
+                .setProvider("BC").build(signingKey);
         return new JcaX509CertificateConverter().setProvider("BC").getCertificate(builder.build(signer));
     }
 

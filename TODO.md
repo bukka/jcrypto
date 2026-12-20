@@ -7,8 +7,6 @@
 ## CMS
 
 ### Fixes
-- DH key agreement fails with "Unknown key agreement algorithm": use `id_alg_SSDH` / `id_alg_ESDH`
-  instead of the PKCS#3 `dhKeyAgreement` OID
 - ML-DSA / SLH-DSA signing: `SignatureAlgorithm` maps `ML-DSA-*` keys to `SHA256withDSA`
 - ML-KEM certificates: `--cert` writes a KeyTrans recipient instead of a KEMRecipientInfo and decrypt of
   a KEMRecipientInfo fails (`JceKEMRecipientInfoGenerator`, `JceKEMEnvelopedRecipient`)

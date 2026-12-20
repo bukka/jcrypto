@@ -52,7 +52,10 @@ public class RecipientInfoGeneratorFactory extends RecipientData {
 
     private ASN1ObjectIdentifier getKeyAgreeOID() throws CMSException {
         if (getSenderCertificate().getPublicKey().getAlgorithm().equalsIgnoreCase("DH")) {
-            return PKCSObjectIdentifiers.dhKeyAgreement;
+            // The key agreement algorithm of RFC 3370 rather than the PKCS#3 key type. BouncyCastle always
+            // writes the sender public key as the originator key, which is the ESDH form, and it is also
+            // the only DH variant that OpenSSL supports.
+            return PKCSObjectIdentifiers.id_alg_ESDH;
         } else {
             return CMSAlgorithm.ECDH_SHA256KDF;
         }
