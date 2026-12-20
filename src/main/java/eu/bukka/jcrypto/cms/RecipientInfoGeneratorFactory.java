@@ -23,10 +23,30 @@ public class RecipientInfoGeneratorFactory extends RecipientData {
         return new JceKEKRecipientInfoGenerator(getSecretKeyId(), getSecretKey()).setProvider("BC");
     }
 
-    private RecipientInfoGenerator createForPassword() {
+    /**
+     * Key-encryption cipher of a password recipient. PWRI-KEK (RFC 3211) wraps the content key with a
+     * CBC cipher, so an AEAD content cipher defaults to the CBC cipher of the same key size.
+     */
+    private ASN1ObjectIdentifier getPasswordKeyAlgorithm() throws CMSException {
         Algorithm keyAlgorithm = getKeyAlgorithm();
-        // TODO: Add check for AEAD as it should not work
-        return new JcePasswordRecipientInfoGenerator(keyAlgorithm.getIdentifier(),
+        ASN1ObjectIdentifier identifier = keyAlgorithm.getIdentifier();
+        if (!keyAlgorithm.isAuthenticated()) {
+            return identifier;
+        }
+        if (options.getKeyAlgorithm() != null) {
+            throw new CMSException("Password recipient key algorithm must be a CBC cipher: "
+                    + options.getKeyAlgorithm());
+        }
+        if (identifier.equals(CMSAlgorithm.AES128_GCM)) {
+            return CMSAlgorithm.AES128_CBC;
+        } else if (identifier.equals(CMSAlgorithm.AES256_GCM)) {
+            return CMSAlgorithm.AES256_CBC;
+        }
+        throw new CMSException("No default password recipient key algorithm for " + options.getAlgorithm());
+    }
+
+    private RecipientInfoGenerator createForPassword() throws CMSException {
+        return new JcePasswordRecipientInfoGenerator(getPasswordKeyAlgorithm(),
                 options.getPassword().toCharArray()).setProvider("BC");
     }
 

@@ -44,6 +44,9 @@ import java.util.concurrent.Callable;
                 "      --recipient-cert recipient.pem -i in.txt -o out.pem",
                 "    jcrypto cms decrypt -c aes-128-gcm --recipient-cert recipient.pem \\",
                 "      --private-key recipient.key -i out.pem -o dec.txt",
+                "  Password:",
+                "    jcrypto cms encrypt -c aes-128-cbc --password secret -i in.txt -o out.pem",
+                "    jcrypto cms decrypt -c aes-128-cbc --password secret -i out.pem -o dec.txt",
                 "  authEnveloped-data with attributes (GCM):",
                 "    jcrypto cms encrypt -c aes-128-gcm --secret-key=000102030405060708090a0b0c0d0e0f \\",
                 "      --secret-key-id=C0FEE0 --auth-attr 1.3.6.1.4.1.99999.1=hello \\",
@@ -96,7 +99,8 @@ public class CMSCommand extends CommonCommand
     private String password;
 
     @Option(names = {"--key-algorithm"},
-            description = "Password recipient: key-encryption cipher (defaults to --cipher).")
+            description = "Password recipient: key-encryption cipher, CBC only "
+                    + "(defaults to --cipher or its CBC variant for GCM).")
     private String keyAlgorithm;
 
     @Option(names = {"--cert"}, description = "KeyTrans recipient: recipient certificate (PEM).")

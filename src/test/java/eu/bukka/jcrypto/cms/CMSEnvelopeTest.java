@@ -15,6 +15,7 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.cms.CMSAlgorithm;
 import org.bouncycastle.cms.CMSAuthEnvelopedData;
 import org.bouncycastle.cms.CMSAuthenticatedData;
 import org.bouncycastle.cms.CMSAuthenticatedDataGenerator;
@@ -250,6 +251,67 @@ class CMSEnvelopeTest extends CommonTest {
                 keyAgreeDecryptOptions("aes-128-gcm", recipient));
     }
 
+    // --- Password -------------------------------------------------------------
+
+    private static final String PASSWORD = "correct horse battery staple";
+
+    private CMSEnvelopeOptions passwordOptions(String algorithm) {
+        CMSEnvelopeOptions options = baseOptions(algorithm);
+        when(options.getPassword()).thenReturn(PASSWORD);
+        return options;
+    }
+
+    /** The cipher that the PWRI-KEK key wrap of a password recipient uses. */
+    private ASN1ObjectIdentifier passwordKeyAlgorithm(RecipientInformation recipient) {
+        return AlgorithmIdentifier.getInstance(recipient.getKeyEncryptionAlgorithm().getParameters())
+                .getAlgorithm();
+    }
+
+    @Test
+    void passwordEnvelopedAes128Cbc() throws Exception {
+        assertRoundTrip(passwordOptions("aes-128-cbc"), passwordOptions("aes-128-cbc"));
+    }
+
+    @Test
+    void passwordAuthEnvelopedAes256GcmWrapsKeyWithCbc() throws Exception {
+        // PWRI-KEK needs a CBC cipher, so a GCM content cipher defaults to CBC with the same key size.
+        byte[] encrypted = encrypt(passwordOptions("aes-256-gcm"), CONTENT);
+        RecipientInformation recipient = new CMSAuthEnvelopedData(encrypted)
+                .getRecipientInfos().getRecipients().iterator().next();
+        assertEquals(CMSAlgorithm.AES256_CBC, passwordKeyAlgorithm(recipient));
+        assertArrayEquals(CONTENT, decrypt(passwordOptions("aes-256-gcm"), encrypted));
+    }
+
+    @Test
+    void passwordUsesConfiguredKeyAlgorithm() throws Exception {
+        CMSEnvelopeOptions encryptOptions = passwordOptions("aes-128-cbc");
+        when(encryptOptions.getKeyAlgorithm()).thenReturn("aes-256-cbc");
+        byte[] encrypted = encrypt(encryptOptions, CONTENT);
+        RecipientInformation recipient = new CMSEnvelopedData(encrypted)
+                .getRecipientInfos().getRecipients().iterator().next();
+        assertEquals(CMSAlgorithm.AES256_CBC, passwordKeyAlgorithm(recipient));
+        assertArrayEquals(CONTENT, decrypt(passwordOptions("aes-128-cbc"), encrypted));
+    }
+
+    @Test
+    void passwordWithAeadKeyAlgorithmThrows() {
+        CMSEnvelopeOptions options = passwordOptions("aes-128-gcm");
+        when(options.getKeyAlgorithm()).thenReturn("aes-128-gcm");
+        CMSException exception = assertThrows(CMSException.class, () -> new CMSEnvelope(options).encrypt());
+        assertEquals("Password recipient key algorithm must be a CBC cipher: aes-128-gcm",
+                exception.getMessage());
+    }
+
+    @Test
+    void passwordDecryptWithWrongPasswordThrows() throws Exception {
+        byte[] encrypted = encrypt(passwordOptions("aes-128-cbc"), CONTENT);
+        CMSEnvelopeOptions decryptOptions = baseOptions("aes-128-cbc");
+        when(decryptOptions.getPassword()).thenReturn("wrong password");
+        when(decryptOptions.getInputData()).thenReturn(encrypted);
+        assertThrows(CMSException.class, () -> new CMSEnvelope(decryptOptions).decrypt());
+        verify(decryptOptions, never()).writeOutputData(any());
+    }
+
     // --- authenticated-data (MAC only) ---------------------------------------
 
     private CMSEnvelopeOptions authenticated(CMSEnvelopeOptions options) {
@@ -276,6 +338,12 @@ class CMSEnvelopeTest extends CommonTest {
         Identity recipient = newIdentity("EC");
         assertRoundTrip(authenticated(keyAgreeEncryptOptions("aes-128-cbc", sender, recipient)),
                 authenticated(keyAgreeDecryptOptions("aes-128-cbc", recipient)));
+    }
+
+    @Test
+    void authenticatedPassword() throws Exception {
+        assertRoundTrip(authenticated(passwordOptions("aes-128-cbc")),
+                authenticated(passwordOptions("aes-128-cbc")));
     }
 
     @Test

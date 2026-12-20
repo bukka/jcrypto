@@ -6,6 +6,8 @@ import eu.bukka.jcrypto.options.CMSEnvelopeOptions;
 import org.bouncycastle.cms.*;
 import org.bouncycastle.cms.jcajce.*;
 
+import java.security.PrivateKey;
+
 public class RecipientHandler extends RecipientData {
     public RecipientHandler(CMSEnvelopeOptions options) {
         super(options);
@@ -30,6 +32,8 @@ public class RecipientHandler extends RecipientData {
             return createRecipientIdForKeyTrans();
         } else if (options.getSecretKey() != null) {
             return createRecipientIdForKEK();
+        } else if (options.getPassword() != null) {
+            return new PasswordRecipientId();
         } else {
             throw new CMSException("No options to create recipient ID");
         }
@@ -68,17 +72,39 @@ public class RecipientHandler extends RecipientData {
         }
     }
 
-    private Recipient createRecipient(CMSStructure structure) throws CMSException {
-        if (options.getSecretKey() != null) {
-            return createRecipientForKEK(structure);
+    private Recipient createRecipientForPassword(CMSStructure structure) {
+        char[] password = options.getPassword().toCharArray();
+        switch (structure) {
+            case AUTH_ENVELOPED:
+                return new JcePasswordAuthEnvelopedRecipient(password).setProvider("BC");
+            case AUTHENTICATED:
+                return new JcePasswordAuthenticatedRecipient(password).setProvider("BC");
+            default:
+                return new JcePasswordEnvelopedRecipient(password).setProvider("BC");
         }
+    }
+
+    @Override
+    protected PrivateKey getPrivateKey() throws CMSException {
         if (options.getPrivateKeyFile() == null) {
             throw new CMSException("Private key is required to create recipient");
         }
+        return super.getPrivateKey();
+    }
+
+    private Recipient createRecipient(CMSStructure structure) throws CMSException {
+        // Same precedence as createRecipientId, so that the recipient fits the selected recipient info.
         if (options.getRecipientCertificateFile() != null) {
             return createRecipientForKeyAgree(structure);
+        } else if (options.getCertificateFile() != null) {
+            return createRecipientForKeyTrans(structure);
+        } else if (options.getSecretKey() != null) {
+            return createRecipientForKEK(structure);
+        } else if (options.getPassword() != null) {
+            return createRecipientForPassword(structure);
+        } else {
+            throw new CMSException("No options to create recipient");
         }
-        return createRecipientForKeyTrans(structure);
     }
 
     public RecipientInformation getRecipientInformation(RecipientInformationStore recipients) throws CMSException {

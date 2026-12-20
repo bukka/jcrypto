@@ -46,7 +46,8 @@ public class MailCommand extends CommonCommand implements Callable<Integer>, Mai
     private String password;
 
     @CommandLine.Option(names = {"--key-algorithm"},
-            description = "Password recipient: key-encryption cipher (defaults to --cipher).")
+            description = "Password recipient: key-encryption cipher, CBC only "
+                    + "(defaults to --cipher or its CBC variant for GCM).")
     private String keyAlgorithm;
 
     @CommandLine.Option(names = {"--cert"}, description = "KeyTrans recipient: recipient certificate (PEM).")
