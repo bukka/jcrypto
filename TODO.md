@@ -7,8 +7,6 @@
 ## CMS
 
 ### Fixes
-- Password recipient: add decrypt (fails with "No options to create recipient ID") and handle AEAD
-  content ciphers, as `--key-algorithm` defaults to `--cipher` and GCM is not a valid key-encryption cipher
 - DH key agreement fails with "Unknown key agreement algorithm": use `id_alg_SSDH` / `id_alg_ESDH`
   instead of the PKCS#3 `dhKeyAgreement` OID
 - ML-DSA / SLH-DSA signing: `SignatureAlgorithm` maps `ML-DSA-*` keys to `SHA256withDSA`
@@ -44,7 +42,7 @@
 - CompressedData, EncryptedData and DigestedData content types
 - Streaming generators and parsers (`--stream` has no effect on cms)
 - Replace the classes in `eu.bukka.jcrypto.bc` with the ones that are now in Bouncy Castle 1.84
-- Add OpenSSL interop examples for the above (OAEP, PSS, password, ML-DSA, ML-KEM, multiple recipients)
+- Add OpenSSL interop examples for the above (OAEP, PSS, ML-DSA, ML-KEM, multiple recipients)
 
 ## Mail
 - Add SMIMEEnvelope tests
